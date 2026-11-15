@@ -1,0 +1,121 @@
+name: Build and Release Rust Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: farbe.exe
+            asset_name: farbe-${{ github.ref_name }}-windows-amd64.zip
+
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: farbe
+            asset_name: farbe-${{ github.ref_name }}-linux-amd64.tar.gz
+
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact_name: farbe
+            asset_name: farbe-${{ github.ref_name }}-linux-arm64.tar.gz
+            use_cross: true
+
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_name: farbe
+            asset_name: farbe-${{ github.ref_name }}-macos-amd64.tar.gz
+
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: farbe
+            asset_name: farbe-${{ github.ref_name }}-macos-arm64.tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Fix Point 2: Downloading binary cross instantly (saving times ~10 minutes)
+      - name: Install Cross (if required for Linux ARM64)
+        if: matrix.use_cross
+        run: |
+          # Download dan run official instalation script cargo-binstall
+          curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+
+          # Gunakan binstall untuk memasang binary cross secara instan tanpa kompilasi
+          # --deploy-ids
+          cargo binstall cross -y
+        shell: bash
+
+
+      - name: Build in Release Mode
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            cross build --release --target ${{ matrix.target }}
+          else
+            cargo build --release --target ${{ matrix.target }}
+          fi
+        shell: bash
+
+      - name: Package Binary (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          cd target/${{ matrix.target }}/release
+          7z a ../../../${{ matrix.asset_name }} ${{ matrix.artifact_name }}
+        shell: bash
+
+      - name: Package Binary (Linux & macOS)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cd target/${{ matrix.target }}/release
+          tar -czf ../../../${{ matrix.asset_name }} ${{ matrix.artifact_name }}
+        shell: bash
+
+      - name: Upload Artifacts (Internal Workflow Storage)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}-binary
+          path: ${{ matrix.asset_name }}
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # Fix Point 3: Using github.token directly native
+      - name: Create Release and Upload Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          name: Release ${{ github.ref_name }}
+          body: |
+            Automated release for version ${{ github.ref_name }}.
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
